@@ -1,0 +1,66 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-11-25T19:50:00+08:00",
+  "title": "Design System: OXO OCR v2",
+  "extensions": {
+    "colorMeta": {
+      "bg-dark": {
+        "role": "neutral",
+        "displayName": "Deep Optical Obsidian",
+        "canonical": "#090c11",
+        "tonalRamp": ["#05070a", "#090c11", "#10151d", "#161e2a", "#1d2736", "#2a374b", "#8a9bb3", "#edf2f7"]
+      },
+      "reticle-dark": {
+        "role": "primary",
+        "displayName": "Optical Cyan Reticle",
+        "canonical": "#38bdf8",
+        "tonalRamp": ["#082f49", "#0c4a6e", "#0369a1", "#0284c7", "#0ea5e9", "#38bdf8", "#7dd3fc", "#e0f2fe"]
+      },
+      "accent-light": {
+        "role": "primary",
+        "displayName": "Calibrated Lab Cobalt-Cyan",
+        "canonical": "#0369a1",
+        "tonalRamp": ["#082f49", "#0c4a6e", "#0369a1", "#0284c7", "#38bdf8", "#bae6fd", "#e0f2fe", "#f0f9ff"]
+      }
+    },
+    "shadows": [
+      { "name": "btn-bevel", "value": "0 1px 2px rgba(0, 0, 0, 0.42), inset 0 1px 0 rgba(255, 255, 255, 0.06)", "purpose": "Machined control key bevel" },
+      { "name": "dock-float", "value": "0 6px 20px rgba(0, 0, 0, 0.42)", "purpose": "Detached top overlay control dock over live media" }
+    ],
+    "motion": [
+      { "name": "control-snap", "value": "140ms ease", "purpose": "Fast hover, focus, and toggle transitions for Operate mode" }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Action Key",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "Primary optical CTA button with 1.5px duotone SVG icon.",
+      "html": "<button class=\"ds-btn-primary\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><rect x=\"4.5\" y=\"5\" width=\"11\" height=\"10\" rx=\"2\" fill=\"currentColor\" fill-opacity=\"0.16\" stroke=\"none\"/><path d=\"M3 6.5V4.5A1.5 1.5 0 0 1 4.5 3h2M13.5 3h2A1.5 1.5 0 0 1 17 4.5v2M17 13.5v2a1.5 1.5 0 0 1-1.5 1.5h-2M6.5 17h-2A1.5 1.5 0 0 1 3 15.5v-2\"/></svg><span>原地翻译</span></button>",
+      "css": ".ds-btn-primary{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 11px;border-radius:8px;border:1px solid rgba(125,211,252,.45);background:linear-gradient(180deg,#0ea5e9 0%,#0284c7 100%);color:#fff;font-size:12.5px;font-weight:600;cursor:pointer;box-shadow:0 2px 10px rgba(2,132,199,.35),inset 0 1px 0 rgba(255,255,255,.24);transition:filter .14s ease,transform .1s ease}.ds-btn-primary:hover{filter:brightness(1.07)}.ds-btn-primary:active{transform:scale(.98)}"
+    },
+    {
+      "name": "Secondary Instrument Key",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Machined secondary button used across workbars and modals.",
+      "html": "<button class=\"ds-btn\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 20 20\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"1.5\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><circle cx=\"10\" cy=\"10\" r=\"2.75\"/><path d=\"M3 7V5a2 2 0 0 1 2-2h2M13 3h2a2 2 0 0 1 2 2v2M17 13v2a2 2 0 0 1-2 2h-2M7 17H5a2 2 0 0 1-2-2v-2\"/></svg><span>截图识译</span></button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;gap:6px;height:30px;padding:0 11px;border-radius:8px;border:1px solid rgba(148,173,206,.20);background:linear-gradient(180deg,#1b2433 0%,#131a25 100%);color:#edf2f7;font-size:12.5px;font-weight:500;cursor:pointer;transition:border-color .14s ease,transform .1s ease}.ds-btn:hover{border-color:rgba(56,189,248,.56)}.ds-btn:active{transform:scale(.98)}"
+    }
+  ],
+  "narrative": {
+    "northStar": "Optical Precision over Live Media",
+    "overview": "OXO OCR v2 follows a Precision Optical Instrument Console visual language tailored to high-frequency desktop OCR, bilingual text/table extraction, and unobstructed real-time translation over design canvases, video, and game UIs.",
+    "keyCharacteristics": [
+      "Two calibrated flagship modes (Dark Optical Slate & Light Lab Porcelain)",
+      "Bespoke 1.5px duotone geometric SVG icon system (OxoIcon.vue)",
+      "Detached top overlay control dock strictly above translation stage"
+    ],
+    "rules": [
+      { "name": "No Emoji Icons Rule", "body": "All UI controls use authored 1.5px duotone SVG icons.", "section": "components" }
+    ],
+    "dos": ["Use <OxoIcon> vector glyphs for all actions and status icons across main workbench, selector HUD, and floating overlay."],
+    "donts": ["Do not place emoji, Unicode arrows, or raw font symbols inside buttons or tabs."]
+  }
+}

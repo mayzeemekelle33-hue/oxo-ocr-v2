@@ -1,0 +1,63 @@
+[package]
+name = "oxo-ocr-v2"
+version = "2.0.0"
+description = "OXO OCR v2 — High-Speed Screenshot OCR, Direct In-Region Chinese-English Translation & Document Tool"
+authors = ["OXO OCR"]
+edition = "2021"
+
+[lib]
+name = "oxo_ocr_v2_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["tray-icon", "image-png"] }
+tauri-plugin-global-shortcut = "2"
+tauri-plugin-clipboard-manager = "2"
+tauri-plugin-dialog = "2"
+tauri-plugin-autostart = "2"
+tauri-plugin-single-instance = "2"
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["full"] }
+futures = "0.3"
+reqwest = { version = "0.12", default-features = false, features = ["json", "http2", "gzip", "brotli", "stream", "native-tls", "charset"] }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp", "webp"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+blake3 = "1"
+lru = "0.12"
+parking_lot = "0.12"
+uuid = { version = "1", features = ["v4"] }
+base64 = "0.22"
+urlencoding = "2"
+chrono = "0.4"
+thiserror = "2"
+dirs = "5"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.58", features = [
+    "Foundation",
+    "Foundation_Collections",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Security_Cryptography",
+    "Storage_Streams",
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security_Cryptography",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+panic = "abort"
+codegen-units = 1
+lto = true
+opt-level = "s"
+strip = true

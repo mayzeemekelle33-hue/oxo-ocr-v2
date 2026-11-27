@@ -1,0 +1,59 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "OXO OCR",
+  "version": "2.0.0",
+  "identifier": "com.oxo.ocr.v2",
+  "build": {
+    "beforeDevCommand": "npm run dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "npm run build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "OXO OCR v2",
+        "url": "index.html#main",
+        "width": 1060,
+        "height": 700,
+        "minWidth": 780,
+        "minHeight": 520,
+        "center": true,
+        "decorations": false,
+        "transparent": false,
+        "resizable": true,
+        "visible": true,
+        "additionalBrowserArgs": "--no-proxy-server"
+      },
+      {
+        "label": "selector",
+        "title": "OXO Capture",
+        "url": "index.html#selector",
+        "width": 800,
+        "height": 600,
+        "decorations": false,
+        "transparent": false,
+        "alwaysOnTop": true,
+        "skipTaskbar": true,
+        "shadow": false,
+        "resizable": false,
+        "visible": false,
+        "additionalBrowserArgs": "--no-proxy-server"
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": ["nsis"],
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/icon.ico"
+    ]
+  }
+}
