@@ -1,6 +1,8 @@
 pub mod capture;
 pub mod commands;
 pub mod hotkeys;
+pub mod local_models;
+pub mod memory;
 pub mod models;
 pub mod ocr;
 pub mod overlay;
@@ -9,6 +11,7 @@ pub mod structure;
 pub mod translate;
 
 use capture::CaptureStore;
+use local_models::LocalModelManager;
 use models::AppConfig;
 use overlay::OverlayManager;
 use parking_lot::RwLock;
@@ -19,6 +22,7 @@ use tauri::http::{header::CONTENT_TYPE, Response, StatusCode};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager, WindowEvent};
+use tauri_plugin_autostart::ManagerExt as _;
 use translate::TranslateRouter;
 
 pub struct AppState {
@@ -26,10 +30,17 @@ pub struct AppState {
     pub db: Arc<Database>,
     pub capture: Arc<CaptureStore>,
     pub translator: Arc<TranslateRouter>,
+    pub local_models: Arc<LocalModelManager>,
     pub overlays: Arc<OverlayManager>,
+    pub capture_in_flight: AtomicBool,
     pub selector_active: AtomicBool,
     pub esc_registered: AtomicBool,
     pub hotkey_conflicts: RwLock<Vec<hotkeys::HotkeyConflict>>,
+}
+
+fn is_silent_launch_args(args: &[String]) -> bool {
+    args.iter()
+        .any(|a| a.eq_ignore_ascii_case("--autostart") || a.eq_ignore_ascii_case("--silent"))
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -41,6 +52,7 @@ pub fn run() {
     let config = storage::config::load_config();
     let capture = Arc::new(CaptureStore::new());
     let translator = Arc::new(TranslateRouter::new(db.clone()));
+    let local_models = Arc::new(LocalModelManager::new());
     let overlays = Arc::new(OverlayManager::new());
 
     let state = AppState {
@@ -48,7 +60,9 @@ pub fn run() {
         db,
         capture: capture.clone(),
         translator: translator.clone(),
+        local_models: local_models.clone(),
         overlays,
+        capture_in_flight: AtomicBool::new(false),
         selector_active: AtomicBool::new(false),
         esc_registered: AtomicBool::new(false),
         hotkey_conflicts: RwLock::new(Vec::new()),
@@ -56,11 +70,9 @@ pub fn run() {
 
     tauri::Builder::default()
         .manage(state)
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            if let Some(win) = app.get_webview_window("main") {
-                let _ = win.show();
-                let _ = win.unminimize();
-                let _ = win.set_focus();
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            if !is_silent_launch_args(&args) {
+                commands::show_main_window(app);
             }
         }))
         .plugin(tauri_plugin_global_shortcut::Builder::new().build())
@@ -68,7 +80,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(
             tauri_plugin_autostart::MacosLauncher::LaunchAgent,
-            None,
+            Some(vec!["--autostart"]),
         ))
         // Zero-disk in-memory image protocol: capture://localhost/session/{id}/full & /crop/{id}
         .register_uri_scheme_protocol("capture", move |ctx, request| {
@@ -117,20 +129,90 @@ pub fn run() {
             let conflicts = hotkeys::apply_hotkeys(app.handle(), &cfg_snap.hotkeys);
             storage::log_line(&format!("hotkeys registered, conflicts={}", conflicts.len()));
 
-            // Background startup warm-up of reachable providers (non-blocking)
+            // Ensure existing autostart registry entry carries `--autostart`, and only show main window if NOT booted via autostart
+            if cfg_snap.autostart {
+                let _ = app.autolaunch().enable();
+            }
+            let args: Vec<String> = std::env::args().collect();
+            if is_silent_launch_args(&args) {
+                storage::log_line("app setup: silent autostart (minimized to tray)");
+            } else {
+                commands::show_main_window(app.handle());
+            }
+
+            // Background startup warm-up of reachable providers & local GPU models (non-blocking)
             let tr = app.state::<AppState>().translator.clone();
             tauri::async_runtime::spawn(async move {
                 tr.prewarm().await;
                 storage::log_line("translate prewarm complete");
             });
 
-            // Hide main window to tray instead of quitting on close
+            let lm = app.state::<AppState>().local_models.clone();
+            let app_handle_lm = app.handle().clone();
+            let cfg_for_lm = cfg_snap.clone();
+            tauri::async_runtime::spawn(async move {
+                if cfg_for_lm.local_ai_lazy_start {
+                    let swept = lm.sleep_all_and_sweep(&cfg_for_lm).await;
+                    if !swept.is_empty() {
+                        storage::log_line(&format!("startup orphan sweep cleaned pids={swept:?}"));
+                    }
+                    let status = lm.probe_status(&cfg_for_lm).await;
+                    let _ = app_handle_lm.emit("local-models:status", &status);
+                } else {
+                    lm.ensure_started(&cfg_for_lm).await;
+                    for _ in 0..90 {
+                        let latest_cfg = app_handle_lm.state::<AppState>().config.read().clone();
+                        let status = lm.probe_status(&latest_cfg).await;
+                        let _ = app_handle_lm.emit("local-models:status", &status);
+                        let ocr_pending = status.ocr.enabled && status.ocr.state == "starting";
+                        let tr_pending =
+                            status.translate.enabled && status.translate.state == "starting";
+                        if !ocr_pending && !tr_pending {
+                            break;
+                        }
+                        tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+                    }
+                }
+            });
+
+            // Trim initial host working set once windows settle
+            tauri::async_runtime::spawn(async move {
+                tokio::time::sleep(std::time::Duration::from_millis(800)).await;
+                memory::trim_process_working_set();
+            });
+
+            // Periodic idle watchdog: unloads GPU models (including orphan listeners) & trims buffers after configured idle minutes
+            let lm_watch = app.state::<AppState>().local_models.clone();
+            let app_watch = app.handle().clone();
+            tauri::async_runtime::spawn(async move {
+                let mut interval = tokio::time::interval(std::time::Duration::from_secs(15));
+                interval.tick().await;
+                loop {
+                    interval.tick().await;
+                    let Some(st) = app_watch.try_state::<AppState>() else {
+                        break;
+                    };
+                    if st.selector_active.load(std::sync::atomic::Ordering::Relaxed)
+                        || st.overlays.has_watching()
+                    {
+                        continue;
+                    }
+                    let cfg_now = st.config.read().clone();
+                    if lm_watch.sleep_if_idle(&cfg_now).await.is_some() {
+                        let status = lm_watch.probe_status(&cfg_now).await;
+                        let _ = app_watch.emit("local-models:status", &status);
+                        memory::trim_idle_memory(&app_watch, 0);
+                    }
+                }
+            });
+
+            // Hide main window to tray & trim memory instead of quitting on close
             if let Some(main_win) = app.get_webview_window("main") {
-                let win_clone = main_win.clone();
+                let app_close = app.handle().clone();
                 main_win.on_window_event(move |event| {
                     if let WindowEvent::CloseRequested { api, .. } = event {
                         api.prevent_close();
-                        let _ = win_clone.hide();
+                        commands::hide_main_window_to_tray(&app_close);
                     }
                 });
             }
@@ -168,6 +250,12 @@ pub fn run() {
             commands::pause_hotkeys,
             commands::list_ocr_languages,
             commands::get_provider_health,
+            commands::get_local_models_status,
+            commands::restart_local_models,
+            commands::sleep_local_models,
+            commands::purge_idle_background,
+            commands::wake_local_models,
+            commands::hide_main_window,
             commands::history_query,
             commands::history_toggle_favorite,
             commands::history_get_original_image,
@@ -181,8 +269,15 @@ pub fn run() {
             commands::frontend_ready,
             commands::exit_app,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running OXO OCR v2");
+        .build(tauri::generate_context!())
+        .expect("error while building OXO OCR v2")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                let st = app_handle.state::<AppState>();
+                let cfg = st.config.read().clone();
+                st.local_models.stop_all_with_sweep(&cfg);
+            }
+        });
 }
 
 fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
@@ -192,13 +287,17 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let i_clip = MenuItem::with_id(app, "tray_clip", "翻译剪贴板 (Alt+T)", true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let i_unlock = MenuItem::with_id(app, "tray_unlock", "解除所有鼠标穿透 (Alt+Shift+P)", true, None::<&str>)?;
+    let i_purge = MenuItem::with_id(app, "tray_purge", "出清闲置后台 (释放内存/显存)", true, None::<&str>)?;
     let i_show = MenuItem::with_id(app, "tray_show", "打开主窗口 (Alt+X)", true, None::<&str>)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
     let i_quit = MenuItem::with_id(app, "tray_quit", "退出 OXO OCR", true, None::<&str>)?;
 
     let menu = Menu::with_items(
         app,
-        &[&i_inplace, &i_capture, &i_table, &i_clip, &sep1, &i_unlock, &i_show, &sep2, &i_quit],
+        &[
+            &i_inplace, &i_capture, &i_table, &i_clip, &sep1, &i_unlock, &i_purge, &i_show,
+            &sep2, &i_quit,
+        ],
     )?;
 
     let mut builder = TrayIconBuilder::with_id("main-tray")
@@ -229,8 +328,27 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
                     });
                 }
                 "tray_unlock" => commands::unlock_all_click_through_internal(&h),
+                "tray_purge" => {
+                    tauri::async_runtime::spawn(async move {
+                        let report = memory::purge_idle_background(&h, true).await;
+                        let _ = h.emit(
+                            "app:toast",
+                            format!(
+                                "已出清 {} 个后台进程、{} 个闲置浮窗（宿主内存 {} MB）",
+                                report.killed_pids.len(),
+                                report.closed_overlays,
+                                report.host_working_set_mb
+                            ),
+                        );
+                    });
+                }
                 "tray_show" => commands::show_main_window(&h),
-                "tray_quit" => app.exit(0),
+                "tray_quit" => {
+                    let st = h.state::<AppState>();
+                    let cfg = st.config.read().clone();
+                    st.local_models.stop_all_with_sweep(&cfg);
+                    h.exit(0);
+                }
                 _ => {}
             }
         })

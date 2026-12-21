@@ -5,13 +5,15 @@ use crate::hotkeys;
 use crate::models::{OverlayInitPayload, Rect};
 use crate::AppState;
 use parking_lot::RwLock;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, WebviewUrl, WebviewWindow,
     WebviewWindowBuilder, WindowEvent,
 };
+
+pub const WEBVIEW_BROWSER_ARGS: &str = "--no-proxy-server";
 
 pub struct OverlayEntry {
     pub payload: OverlayInitPayload,
@@ -35,6 +37,45 @@ impl OverlayManager {
 
     pub fn has_any(&self) -> bool {
         !self.entries.read().is_empty()
+    }
+
+    pub fn has_watching(&self) -> bool {
+        self.entries
+            .read()
+            .values()
+            .any(|e| e.watch_active.load(Ordering::Relaxed))
+    }
+
+    pub fn pinned_crop_ids(&self) -> HashSet<String> {
+        self.entries
+            .read()
+            .values()
+            .filter(|e| e.pinned || e.watch_active.load(Ordering::Relaxed))
+            .map(|e| e.payload.crop_id.clone())
+            .collect()
+    }
+
+    /// Close all non-pinned, non-watching idle overlay boxes and sync Escape hotkey state.
+    pub fn close_idle_unpinned(&self, app: &AppHandle) -> usize {
+        let to_close: Vec<String> = self
+            .entries
+            .read()
+            .iter()
+            .filter(|(_, e)| !e.pinned && !e.watch_active.load(Ordering::Relaxed))
+            .map(|(k, _)| k.clone())
+            .collect();
+        let count = to_close.len();
+        for id in to_close {
+            self.remove(&id);
+            let label = format!("overlay-{id}");
+            if let Some(win) = app.get_webview_window(&label) {
+                let _ = win.close();
+            }
+        }
+        if count > 0 {
+            hotkeys::sync_escape_shortcut(app);
+        }
+        count
     }
 
     pub fn upsert_payload(&self, id: &str, payload: OverlayInitPayload) {
@@ -204,7 +245,7 @@ pub fn spawn_overlay_window(
         .shadow(false)
         .resizable(true)
         .visible(false)
-        .additional_browser_args("--no-proxy-server")
+        .additional_browser_args(WEBVIEW_BROWSER_ARGS)
         .build()
         .map_err(|e| format!("spawn overlay window failed: {e}"))?;
 
@@ -286,3 +327,24 @@ pub fn set_window_exclude_from_capture(win: &WebviewWindow, exclude: bool) {
 
 #[cfg(not(windows))]
 pub fn set_window_exclude_from_capture(_win: &WebviewWindow, _exclude: bool) {}
+
+#[cfg(test)]
+mod tests {
+    use super::WEBVIEW_BROWSER_ARGS;
+
+    #[test]
+    fn webview_browser_args_match_tauri_conf() {
+        let raw = include_str!("../../tauri.conf.json");
+        let parsed: serde_json::Value = serde_json::from_str(raw).expect("valid tauri.conf.json");
+        let windows = parsed["app"]["windows"].as_array().expect("windows array");
+        assert!(!windows.is_empty());
+        for win in windows {
+            let label = win["label"].as_str().unwrap_or("unknown");
+            let args = win["additionalBrowserArgs"].as_str().unwrap_or("");
+            assert_eq!(
+                args, WEBVIEW_BROWSER_ARGS,
+                "window '{label}' additionalBrowserArgs must match overlay WEBVIEW_BROWSER_ARGS"
+            );
+        }
+    }
+}

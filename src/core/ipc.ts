@@ -7,6 +7,8 @@ import type {
   DocBlock,
   HistoryRecord,
   HotkeyConflict,
+  IdlePurgeReport,
+  LocalModelRuntimeStatus,
   OcrLangPack,
   OcrResult,
   OverlayInitPayload,
@@ -103,6 +105,18 @@ export const api = {
   listOcrLanguages: () => invoke<OcrLangPack[]>('list_ocr_languages'),
 
   getProviderHealth: () => invoke<ProviderHealthInfo[]>('get_provider_health'),
+
+  getLocalModelsStatus: () => invoke<LocalModelRuntimeStatus>('get_local_models_status'),
+
+  restartLocalModels: () => invoke<LocalModelRuntimeStatus>('restart_local_models'),
+
+  sleepLocalModels: () => invoke<LocalModelRuntimeStatus>('sleep_local_models'),
+
+  purgeIdleBackground: () => invoke<IdlePurgeReport>('purge_idle_background'),
+
+  wakeLocalModels: () => invoke<LocalModelRuntimeStatus>('wake_local_models'),
+
+  hideMainWindow: () => invoke<void>('hide_main_window'),
 
   historyQuery: (opts?: { kind?: string; search?: string; onlyFavorites?: boolean; limit?: number }) =>
     invoke<HistoryRecord[]>('history_query', {

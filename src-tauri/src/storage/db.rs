@@ -26,6 +26,9 @@ impl Database {
         conn.execute_batch(
             "PRAGMA journal_mode=WAL;
              PRAGMA synchronous=NORMAL;
+             PRAGMA cache_size=-2048;
+             PRAGMA temp_store=MEMORY;
+             PRAGMA mmap_size=0;
              CREATE TABLE IF NOT EXISTS history (
                id INTEGER PRIMARY KEY AUTOINCREMENT,
                created_at INTEGER NOT NULL,
@@ -100,8 +103,8 @@ impl Database {
         self.img_dir.as_ref().map(|d| d.join(format!("{id}.png")))
     }
 
-    fn remove_orphan_images(&self, conn: &Connection) {
-        let Some(dir) = &self.img_dir else { return };
+    fn remove_orphan_images(&self, conn: &Connection) -> usize {
+        let Some(dir) = &self.img_dir else { return 0 };
         let mut keep = std::collections::HashSet::new();
         if let Ok(mut stmt) = conn.prepare("SELECT id FROM history") {
             if let Ok(rows) = stmt.query_map([], |r| r.get::<_, i64>(0)) {
@@ -110,14 +113,18 @@ impl Database {
                 }
             }
         }
+        let mut removed = 0usize;
         if let Ok(entries) = std::fs::read_dir(dir) {
             for e in entries.flatten() {
                 let name = e.file_name().to_string_lossy().to_string();
                 if name.ends_with(".png") && !keep.contains(&name) {
-                    let _ = std::fs::remove_file(e.path());
+                    if std::fs::remove_file(e.path()).is_ok() {
+                        removed += 1;
+                    }
                 }
             }
         }
+        removed
     }
 
     pub fn get_original_image_bytes(&self, id: i64) -> Result<Vec<u8>, String> {
@@ -369,6 +376,12 @@ impl Database {
              )",
             [],
         );
+    }
+
+    pub fn shrink_memory(&self) -> usize {
+        let conn = self.conn.lock();
+        let _ = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); PRAGMA shrink_memory;");
+        self.remove_orphan_images(&conn)
     }
 
     pub fn cache_stats(&self) -> usize {

@@ -2,7 +2,7 @@ use crate::models::{CaptureSessionMeta, MonitorInfo, Rect};
 use base64::Engine as _;
 use image::{imageops::FilterType, ImageBuffer, ImageFormat, Rgba, RgbaImage};
 use parking_lot::RwLock;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Cursor;
 use std::sync::Arc;
 use std::time::Instant;
@@ -141,7 +141,7 @@ impl CaptureStore {
             let mut order = self.session_order.write();
             map.insert(id.clone(), session);
             order.push(id);
-            while order.len() > 2 {
+            while order.len() > 1 {
                 let old = order.remove(0);
                 map.remove(&old);
             }
@@ -149,6 +149,44 @@ impl CaptureStore {
         *self.latest_meta.write() = Some(meta.clone());
 
         Ok(meta)
+    }
+
+    /// Release full-monitor capture framebuffers immediately once selection ends.
+    pub fn clear_sessions(&self) {
+        self.sessions.write().clear();
+        self.session_order.write().clear();
+        *self.latest_meta.write() = None;
+    }
+
+    /// Trim capture memory during idle periods while preserving any referenced crop IDs.
+    pub fn trim_idle(&self, keep_latest_crops: usize) -> usize {
+        self.trim_idle_preserving(&HashSet::new(), keep_latest_crops)
+    }
+
+    pub fn trim_idle_preserving(
+        &self,
+        keep_ids: &HashSet<String>,
+        keep_latest_crops: usize,
+    ) -> usize {
+        self.clear_sessions();
+        let mut map = self.crops.write();
+        let mut order = self.crop_order.write();
+        let before = map.len();
+        let mut kept_non_pinned = 0usize;
+        let mut new_order = Vec::with_capacity(order.len());
+        for id in order.iter().rev() {
+            if keep_ids.contains(id) {
+                new_order.push(id.clone());
+            } else if kept_non_pinned < keep_latest_crops {
+                kept_non_pinned += 1;
+                new_order.push(id.clone());
+            }
+        }
+        new_order.reverse();
+        let keep_set: HashSet<String> = new_order.iter().cloned().collect();
+        map.retain(|k, _| keep_set.contains(k));
+        *order = new_order;
+        before.saturating_sub(map.len())
     }
 
     pub fn capture_virtual_screen(&self, trigger_mode: &str) -> Result<CaptureSessionMeta, String> {
@@ -214,10 +252,24 @@ impl CaptureStore {
         scale_factor: f64,
     ) -> Result<Arc<CropItem>, String> {
         let encoded_png = encode_png(&img)?;
-        let data_url = format!(
-            "data:image/png;base64,{}",
-            base64::engine::general_purpose::STANDARD.encode(&encoded_png)
-        );
+        let data_url = if encoded_png.len() > 220_000 {
+            if let Ok(jpg) = encode_jpeg(&img, 92) {
+                format!(
+                    "data:image/jpeg;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(&jpg)
+                )
+            } else {
+                format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(&encoded_png)
+                )
+            }
+        } else {
+            format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(&encoded_png)
+            )
+        };
         let thumb_jpeg = make_thumbnail_jpeg(&img, 280)?;
         let id = Uuid::new_v4().to_string();
         let item = Arc::new(CropItem {
@@ -234,7 +286,7 @@ impl CaptureStore {
         let mut order = self.crop_order.write();
         map.insert(id.clone(), item.clone());
         order.push(id);
-        while order.len() > 24 {
+        while order.len() > 4 {
             let old = order.remove(0);
             map.remove(&old);
         }

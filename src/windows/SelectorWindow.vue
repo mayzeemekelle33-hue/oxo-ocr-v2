@@ -223,6 +223,18 @@ function onPointerUp(e: PointerEvent) {
   }
 }
 
+function releaseBackdropMemory() {
+  session.value = null
+  sel.value = null
+  dragMode.value = 'none'
+  if (backdropCanvas) {
+    backdropCanvas.width = 0
+    backdropCanvas.height = 0
+    backdropCtx = null
+    backdropCanvas = null
+  }
+}
+
 async function submit(action: 'in_place' | 'text' | 'table' | 'pin' | 'copy') {
   if (!session.value) return
   let rect = physSelection.value
@@ -230,14 +242,16 @@ async function submit(action: 'in_place' | 'text' | 'table' | 'pin' | 'copy') {
     rect = { ...session.value.captureBounds }
   }
   const sid = session.value.sessionId
-  session.value = null
-  sel.value = null
-  await api.confirmSelection(sid, rect, action)
+  releaseBackdropMemory()
+  try {
+    await api.confirmSelection(sid, rect, action)
+  } catch {
+    await api.cancelSelection().catch(() => {})
+  }
 }
 
 async function cancel() {
-  session.value = null
-  sel.value = null
+  releaseBackdropMemory()
   await api.cancelSelection()
 }
 
@@ -286,6 +300,7 @@ function onKeyDown(e: KeyboardEvent) {
 }
 
 let unlistenOpen: (() => void) | null = null
+let unlistenClosed: (() => void) | null = null
 
 onMounted(async () => {
   api.frontendReady('selector').catch(() => {})
@@ -307,11 +322,17 @@ onMounted(async () => {
       showMagnifier.value = cfg.capture.showMagnifier
     } catch {}
   })
+
+  unlistenClosed = await listen('selector:closed', () => {
+    releaseBackdropMemory()
+  })
 })
 
 onBeforeUnmount(() => {
   window.removeEventListener('keydown', onKeyDown, true)
   unlistenOpen?.()
+  unlistenClosed?.()
+  releaseBackdropMemory()
 })
 </script>
 

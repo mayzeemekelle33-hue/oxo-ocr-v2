@@ -1,6 +1,7 @@
 pub mod cache;
 pub mod edge;
 pub mod google;
+pub mod hy_mt2;
 pub mod llm;
 pub mod local_nmt;
 pub mod mymemory;
@@ -69,6 +70,7 @@ impl TranslateRouter {
             .expect("reqwest direct_client init");
 
         let mut map = HashMap::new();
+        map.insert("hy_mt2".into(), ProviderHealth { ewma_ms: 95.0, ..Default::default() });
         map.insert("local_nmt".into(), ProviderHealth { ewma_ms: 40.0, ..Default::default() });
         map.insert("youdao".into(), ProviderHealth { ewma_ms: 260.0, ..Default::default() });
         map.insert("edge".into(), ProviderHealth { ewma_ms: 280.0, ..Default::default() });
@@ -347,7 +349,19 @@ impl TranslateRouter {
             }
         }
 
-        // Tier-0: Optional local offline NMT first (~20–60 ms!)
+        // Tier-0a: Local GPU Hy-MT2-1.8B first (~90-120 ms, offline & high quality)
+        if cfg.hy_mt2_enabled && self.is_available("hy_mt2") {
+            let t0 = Instant::now();
+            match self.call_provider("hy_mt2", texts, from, to, cfg).await {
+                Ok(out) => {
+                    self.record_success("hy_mt2", t0.elapsed().as_millis() as u64);
+                    return Ok((out, "hy_mt2".to_string()));
+                }
+                Err(e) => self.record_failure("hy_mt2", &e),
+            }
+        }
+
+        // Tier-0b: Optional local HTTP NMT (~20–60 ms!)
         if cfg.local_nmt_enabled && self.is_available("local_nmt") {
             let t0 = Instant::now();
             match self.call_provider("local_nmt", texts, from, to, cfg).await {
@@ -484,6 +498,9 @@ impl TranslateRouter {
         cfg: &TranslateConfig,
     ) -> Result<Vec<String>, String> {
         match provider {
+            "hy_mt2" => {
+                hy_mt2::translate_batch_hy_mt2(&self.direct_client, &cfg.hy_mt2_url, texts, to).await
+            }
             "youdao" => youdao::translate_batch_youdao(&self.direct_client, texts, from, to).await,
             "edge" => self.edge.translate_batch(&self.client, texts, from, to).await,
             "google" => google::translate_batch_google(&self.client, texts, from, to).await,
@@ -507,18 +524,30 @@ impl TranslateRouter {
     }
 }
 
-/// Accurate CJK vs. English heuristic language detection.
+/// Script-aware language detection supporting Chinese, Japanese, Korean, Russian, and English.
 pub fn detect_lang(text: &str) -> &'static str {
-    let mut cjk = 0usize;
+    let mut han = 0usize;
+    let mut kana = 0usize;
+    let mut hangul = 0usize;
+    let mut cyrillic = 0usize;
     let mut latin = 0usize;
     for ch in text.chars() {
-        if matches!(ch as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF) {
-            cjk += 1;
-        } else if ch.is_ascii_alphabetic() {
-            latin += 1;
+        match ch as u32 {
+            0x3040..=0x30FF => kana += 1,
+            0xAC00..=0xD7AF | 0x1100..=0x11FF => hangul += 1,
+            0x0400..=0x04FF => cyrillic += 1,
+            0x4E00..=0x9FFF | 0x3400..=0x4DBF => han += 1,
+            _ if ch.is_ascii_alphabetic() => latin += 1,
+            _ => {}
         }
     }
-    if cjk * 2 > latin {
+    if kana > 0 {
+        "ja"
+    } else if hangul > 0 && hangul >= han {
+        "ko"
+    } else if cyrillic > latin && cyrillic >= han {
+        "ru"
+    } else if han * 2 > latin {
         "zh-CN"
     } else {
         "en"
@@ -530,11 +559,13 @@ pub fn resolve_direction(text: &str, direction: &str) -> (String, String) {
     match direction {
         "zh" => (detected.to_string(), "zh-CN".to_string()),
         "en" => (detected.to_string(), "en".to_string()),
+        "ja" => (detected.to_string(), "ja".to_string()),
+        "ko" => (detected.to_string(), "ko".to_string()),
         _ => {
             if detected.starts_with("zh") {
                 ("zh-CN".to_string(), "en".to_string())
             } else {
-                ("en".to_string(), "zh-CN".to_string())
+                (detected.to_string(), "zh-CN".to_string())
             }
         }
     }
@@ -546,10 +577,8 @@ pub fn should_skip_translation(text: &str) -> bool {
     if t.is_empty() {
         return true;
     }
-    let has_letter_or_cjk = t.chars().any(|c| {
-        c.is_ascii_alphabetic() || matches!(c as u32, 0x4E00..=0x9FFF | 0x3400..=0x4DBF)
-    });
-    !has_letter_or_cjk
+    let has_translatable = t.chars().any(|c| c.is_alphabetic());
+    !has_translatable
 }
 
 #[cfg(test)]
@@ -560,9 +589,13 @@ mod tests {
     fn direction_and_skip_heuristics() {
         assert_eq!(resolve_direction("Hello world from Rust", "auto"), ("en".into(), "zh-CN".into()));
         assert_eq!(resolve_direction("这是一段中文测试文本", "auto"), ("zh-CN".into(), "en".into()));
+        assert_eq!(resolve_direction("こんにちは世界", "auto"), ("ja".into(), "zh-CN".into()));
+        assert_eq!(resolve_direction("안녕하세요 OCR", "auto"), ("ko".into(), "zh-CN".into()));
         assert_eq!(resolve_direction("Hello", "en"), ("en".into(), "en".into()));
+        assert_eq!(resolve_direction("Hello", "ja"), ("en".into(), "ja".into()));
         assert!(should_skip_translation("12,345.67%"));
         assert!(should_skip_translation("$99.00 / ¥199"));
         assert!(!should_skip_translation("Total: $99"));
+        assert!(!should_skip_translation("こんにちは"));
     }
 }

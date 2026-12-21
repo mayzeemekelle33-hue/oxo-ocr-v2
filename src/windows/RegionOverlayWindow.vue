@@ -5,6 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { api, copyPlainText } from '../core/ipc'
 import { fitOverlayBlocks, type FittedBlockStyle } from '../core/typography'
 import OxoIcon from '../components/OxoIcon.vue'
+import TechScanLoader from '../components/TechScanLoader.vue'
 import type { OverlayBlock, OverlayInitPayload } from '../core/types'
 
 const params = new URLSearchParams(window.location.hash.split('?')[1] || '')
@@ -77,7 +78,11 @@ const combinedSource = computed(() =>
 
 const dirLabel = computed(() => {
   const d = payload.value?.direction || 'auto'
-  return d === 'auto' ? '中 / 英' : d === 'zh' ? '译中文' : '译 EN'
+  if (d === 'zh') return '译中文'
+  if (d === 'en') return '译 EN'
+  if (d === 'ja') return '译日文'
+  if (d === 'ko') return '译韩文'
+  return '中 / 英'
 })
 
 const glassLabel = computed(() =>
@@ -389,12 +394,14 @@ onBeforeUnmount(() => {
         alt=""
       />
 
-      <div v-if="payload?.status === 'loading'" class="ov-loading">
-        <div class="ov-shimmer"></div>
-        <div class="ov-loading-pill">
-          <span class="spin sm"></span> 正在识别并翻译…
-        </div>
-      </div>
+      <TechScanLoader
+        v-if="payload?.status === 'loading'"
+        variant="overlay"
+        mode="in_place"
+        :compact="stageDims.w < 230 || stageDims.h < 96"
+        :title="displayMode === 'bilingual' ? '双语光学解析中' : '选区图文解析中'"
+        subtitle="PaddleOCR-VL · Hy-MT2"
+      />
 
       <div v-else-if="payload?.error && !payload.blocks.length" class="ov-empty-notice">
         <span>{{ payload.error }}</span>

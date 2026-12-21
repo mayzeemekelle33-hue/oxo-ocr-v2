@@ -3,6 +3,7 @@ import { ref, watch } from 'vue'
 import { store, clonePlain, showToast } from '../core/store'
 import { api, pickSaveFile } from '../core/ipc'
 import OxoIcon from './OxoIcon.vue'
+import TechScanLoader from './TechScanLoader.vue'
 import {
   expandTable,
   collapseMatrix,
@@ -181,7 +182,15 @@ async function doExport(kind: 'xlsx' | 'csv' | 'md' | 'html') {
 
 <template>
   <div class="table-editor">
-    <div v-if="!hasModel()" class="empty">
+    <TechScanLoader
+      v-if="store.capture.ocrRunning"
+      variant="stage"
+      mode="table"
+      :preview-url="store.capture.cropUrl || store.capture.thumb"
+      title="AI 表格结构解析中"
+      subtitle="PaddleOCR-VL OTSL 网格还原"
+    />
+    <div v-else-if="!hasModel()" class="empty">
       <div class="empty-icon"><OxoIcon name="table" :size="22" /></div>
       <p class="empty-title">还没有表格数据</p>
       <p class="dim">按 <kbd>{{ store.config.hotkeys.captureTable }}</kbd> 截取表格区域，或在「识别翻译」页点击「转为表格」</p>

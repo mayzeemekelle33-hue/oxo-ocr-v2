@@ -1,18 +1,34 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { store, openLightbox, showToast } from '../core/store'
 import { api, copyPlainText } from '../core/ipc'
 import { detectLangQuick } from '../core/typography'
 import OxoIcon from './OxoIcon.vue'
+import TechScanLoader from './TechScanLoader.vue'
 
 const emit = defineEmits<{
   (e: 'translate'): void
   (e: 'convert-table'): void
-  (e: 'patch-translate-cfg', patch: { autoTranslate?: boolean; direction?: 'auto' | 'zh' | 'en' }): void
+  (e: 'patch-translate-cfg', patch: { autoTranslate?: boolean; direction?: 'auto' | 'zh' | 'en' | 'ja' | 'ko' }): void
 }>()
 
 const reOcrEngine = ref(store.config.ocr.engine)
+watch(
+  () => store.config.ocr.engine,
+  (val) => {
+    reOcrEngine.value = val
+  },
+)
 const t = computed(() => store.translate)
+
+const engineSubtitle = computed(() => {
+  const eng = store.config.ocr.engine
+  if (eng === 'paddleocr_vl') return 'PaddleOCR-VL-1.8 (GPU)'
+  if (eng === 'local_http') return 'Local HTTP OCR'
+  if (eng === 'baidu') return 'Baidu Cloud OCR'
+  if (eng === 'vision_llm') return store.config.ocr.visionModel || 'Vision LLM'
+  return 'Windows.Media.Ocr'
+})
 
 const dirPair = computed(() => {
   const src = t.value.source.trim()
@@ -20,9 +36,26 @@ const dirPair = computed(() => {
   let to = t.value.toUsed
   if (!from || !to) {
     from = detectLangQuick(src)
-    to = t.value.direction === 'zh' ? 'zh-CN' : t.value.direction === 'en' ? 'en' : from.startsWith('zh') ? 'en' : 'zh-CN'
+    const dir = t.value.direction
+    to =
+      dir === 'zh'
+        ? 'zh-CN'
+        : dir === 'en'
+          ? 'en'
+          : dir === 'ja'
+            ? 'ja'
+            : dir === 'ko'
+              ? 'ko'
+              : from.startsWith('zh')
+                ? 'en'
+                : 'zh-CN'
   }
-  const lbl = (v: string) => (v.startsWith('zh') ? '中' : 'EN')
+  const lbl = (v: string) => {
+    if (v.startsWith('zh')) return '中'
+    if (v === 'ja') return '日'
+    if (v === 'ko') return '韩'
+    return 'EN'
+  }
   return { from: lbl(from), to: lbl(to) }
 })
 
@@ -109,7 +142,7 @@ function onToggleAuto(e: Event) {
 }
 
 function onDirectionChange(e: Event) {
-  const val = (e.target as HTMLSelectElement).value as 'auto' | 'zh' | 'en'
+  const val = (e.target as HTMLSelectElement).value as 'auto' | 'zh' | 'en' | 'ja' | 'ko'
   store.translate.direction = val
   emit('patch-translate-cfg', { direction: val })
   if (store.translate.source.trim()) emit('translate')
@@ -141,11 +174,15 @@ async function toggleFavoriteCurrent() {
 
 <template>
   <div class="rw">
-    <div v-if="store.capture.ocrRunning" class="banner-line">
-      <span class="spin sm"></span>
-      <span>正在识别截图内容…</span>
-    </div>
-    <div v-else-if="store.capture.error" class="banner-line err">
+    <TechScanLoader
+      v-if="store.capture.ocrRunning"
+      variant="stage"
+      mode="ocr"
+      :preview-url="store.capture.cropUrl || store.capture.thumb"
+      title="AI 视觉引擎识别中"
+      :subtitle="engineSubtitle"
+    />
+    <div v-if="store.capture.error && !store.capture.ocrRunning" class="banner-line err">
       <OxoIcon name="alert" :size="15" />
       <span>{{ store.capture.error }}</span>
     </div>
@@ -184,13 +221,16 @@ async function toggleFavoriteCurrent() {
       </label>
 
       <select :value="store.translate.direction" class="sel mini" title="翻译方向" @change="onDirectionChange">
-        <option value="auto">中英互译</option>
+        <option value="auto">智能互译</option>
         <option value="zh">译为中文</option>
         <option value="en">译为英文</option>
+        <option value="ja">译为日文</option>
+        <option value="ko">译为韩文</option>
       </select>
 
       <template v-if="store.capture.cropId">
         <select v-model="reOcrEngine" class="sel mini" title="重识别引擎">
+          <option value="paddleocr_vl">PaddleOCR-VL (GPU)</option>
           <option value="winrt">WinRT 本地</option>
           <option value="local_http">PP-OCR 本地服务</option>
           <option value="baidu">百度精准 (含坐标)</option>
@@ -271,6 +311,16 @@ async function toggleFavoriteCurrent() {
               <span>复制译文</span>
             </button>
             <button class="btn btn-sm" :disabled="!t.output" @click="copyBoth">中英对照</button>
+          </div>
+        </div>
+        <div v-if="t.running" class="tech-tr-hud" role="status" aria-live="polite">
+          <div class="tech-tr-beam" aria-hidden="true"></div>
+          <div class="tech-tr-row">
+            <span class="tech-tr-orb" aria-hidden="true"></span>
+            <span class="tech-tr-label">Hy-MT2 / 智能路由神经翻译中…</span>
+            <span class="tech-eq sm" aria-hidden="true">
+              <i></i><i></i><i></i>
+            </span>
           </div>
         </div>
         <textarea

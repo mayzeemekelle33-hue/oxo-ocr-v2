@@ -3,6 +3,7 @@ import type {
   AppConfig,
   DocBlock,
   HotkeyConflict,
+  LocalModelRuntimeStatus,
   OcrLangPack,
   OcrResult,
   ProviderHealthInfo,
@@ -41,9 +42,11 @@ export function normalizeTheme(raw?: string | null): UiTheme {
 }
 
 export const DEFAULT_CONFIG: AppConfig = {
-  version: 5,
+  version: 7,
   autostart: false,
   uiTheme: 'dark',
+  localAiLazyStart: true,
+  localAiIdleUnloadMinutes: 3,
   hotkeys: {
     inPlaceTranslate: 'Alt+Q',
     capture: 'Alt+O',
@@ -53,12 +56,18 @@ export const DEFAULT_CONFIG: AppConfig = {
     unlockClickThrough: 'Alt+Shift+P',
   },
   ocr: {
-    engine: 'winrt',
+    engine: 'paddleocr_vl',
     localLang: 'auto',
     upscaleSmall: true,
     localHttpUrl: 'http://127.0.0.1:1224/api/ocr',
     visionBaseUrl: 'https://api.openai.com/v1',
     visionModel: 'gpt-4o-mini',
+    paddleVlEnabled: true,
+    paddleVlAutoStart: true,
+    paddleVlUrl: 'http://127.0.0.1:18181',
+    paddleVlModelDir: 'C:\\Users\\NO boy\\Downloads\\models\\PaddlePaddle--PaddleOCR-VL-1.8',
+    paddleVlPythonPath: '',
+    fallbackToWinrt: true,
   },
   translate: {
     provider: 'auto',
@@ -68,6 +77,10 @@ export const DEFAULT_CONFIG: AppConfig = {
     localNmtUrl: 'http://127.0.0.1:8989/translate',
     llmBaseUrl: 'https://api.deepseek.com/v1',
     llmModel: 'deepseek-chat',
+    hyMt2Enabled: true,
+    hyMt2AutoStart: true,
+    hyMt2Url: 'http://127.0.0.1:18182',
+    hyMt2ModelDir: 'C:\\Users\\NO boy\\Downloads\\models\\Tencent-Hunyuan--Hy-MT2-1.8B-GGUF',
   },
   capture: {
     maskOpacity: 0.35,
@@ -95,6 +108,7 @@ export const store = reactive({
   config: clonePlain(DEFAULT_CONFIG) as AppConfig,
   ocrLanguages: [] as OcrLangPack[],
   providerHealth: [] as ProviderHealthInfo[],
+  localModels: null as LocalModelRuntimeStatus | null,
   hotkeyConflicts: [] as HotkeyConflict[],
   secretKeys: [] as string[],
   cacheCount: 0,
@@ -124,7 +138,7 @@ export const store = reactive({
     cached: false,
     running: false,
     error: '',
-    direction: 'auto' as 'auto' | 'zh' | 'en',
+    direction: 'auto' as 'auto' | 'zh' | 'en' | 'ja' | 'ko',
     fromUsed: '',
     toUsed: '',
   },

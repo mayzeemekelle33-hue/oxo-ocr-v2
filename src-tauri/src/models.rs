@@ -204,27 +204,87 @@ pub struct HotkeyConfig {
     pub unlock_click_through: String,
 }
 
+fn default_paddle_vl_enabled() -> bool {
+    true
+}
+
+fn default_paddle_vl_auto_start() -> bool {
+    true
+}
+
+fn default_paddle_vl_url() -> String {
+    "http://127.0.0.1:18181".to_string()
+}
+
+fn default_paddle_vl_model_dir() -> String {
+    r"C:\Users\NO boy\Downloads\models\PaddlePaddle--PaddleOCR-VL-1.8".to_string()
+}
+
+fn default_paddle_vl_python_path() -> String {
+    String::new()
+}
+
+fn default_fallback_to_winrt() -> bool {
+    true
+}
+
+fn default_hy_mt2_enabled() -> bool {
+    true
+}
+
+fn default_hy_mt2_auto_start() -> bool {
+    true
+}
+
+fn default_hy_mt2_url() -> String {
+    "http://127.0.0.1:18182".to_string()
+}
+
+fn default_hy_mt2_model_dir() -> String {
+    r"C:\Users\NO boy\Downloads\models\Tencent-Hunyuan--Hy-MT2-1.8B-GGUF".to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OcrConfig {
-    pub engine: String, // "winrt" | "local_http" | "baidu" | "vision_llm"
+    pub engine: String, // "paddleocr_vl" | "winrt" | "local_http" | "baidu" | "vision_llm"
     pub local_lang: String, // "auto" | BCP-47 tag
     pub upscale_small: bool,
     pub local_http_url: String,
     pub vision_base_url: String,
     pub vision_model: String,
+    #[serde(default = "default_paddle_vl_enabled")]
+    pub paddle_vl_enabled: bool,
+    #[serde(default = "default_paddle_vl_auto_start")]
+    pub paddle_vl_auto_start: bool,
+    #[serde(default = "default_paddle_vl_url")]
+    pub paddle_vl_url: String,
+    #[serde(default = "default_paddle_vl_model_dir")]
+    pub paddle_vl_model_dir: String,
+    #[serde(default = "default_paddle_vl_python_path")]
+    pub paddle_vl_python_path: String,
+    #[serde(default = "default_fallback_to_winrt")]
+    pub fallback_to_winrt: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TranslateConfig {
-    pub provider: String, // "auto" | "local_nmt" | "edge" | "google" | "mymemory" | "llm"
-    pub direction: String, // "auto" | "zh" | "en"
+    pub provider: String, // "auto" | "hy_mt2" | "local_nmt" | "edge" | "google" | "mymemory" | "llm"
+    pub direction: String, // "auto" | "zh" | "en" | "ja" | "ko"
     pub auto_translate: bool,
     pub local_nmt_enabled: bool,
     pub local_nmt_url: String,
     pub llm_base_url: String,
     pub llm_model: String,
+    #[serde(default = "default_hy_mt2_enabled")]
+    pub hy_mt2_enabled: bool,
+    #[serde(default = "default_hy_mt2_auto_start")]
+    pub hy_mt2_auto_start: bool,
+    #[serde(default = "default_hy_mt2_url")]
+    pub hy_mt2_url: String,
+    #[serde(default = "default_hy_mt2_model_dir")]
+    pub hy_mt2_model_dir: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -252,6 +312,14 @@ fn default_ui_theme() -> String {
     "dark".to_string()
 }
 
+fn default_local_ai_lazy_start() -> bool {
+    true
+}
+
+fn default_local_ai_idle_unload_minutes() -> u32 {
+    3
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryConfig {
@@ -267,6 +335,10 @@ pub struct AppConfig {
     pub autostart: bool,
     #[serde(default = "default_ui_theme")]
     pub ui_theme: String, // "dark" | "light"
+    #[serde(default = "default_local_ai_lazy_start")]
+    pub local_ai_lazy_start: bool,
+    #[serde(default = "default_local_ai_idle_unload_minutes")]
+    pub local_ai_idle_unload_minutes: u32,
     pub hotkeys: HotkeyConfig,
     pub ocr: OcrConfig,
     pub translate: TranslateConfig,
@@ -278,9 +350,11 @@ pub struct AppConfig {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
-            version: 5,
+            version: 7,
             autostart: false,
             ui_theme: "dark".to_string(),
+            local_ai_lazy_start: default_local_ai_lazy_start(),
+            local_ai_idle_unload_minutes: default_local_ai_idle_unload_minutes(),
             hotkeys: HotkeyConfig {
                 in_place_translate: "Alt+Q".to_string(),
                 capture: "Alt+O".to_string(),
@@ -290,12 +364,18 @@ impl Default for AppConfig {
                 unlock_click_through: "Alt+Shift+P".to_string(),
             },
             ocr: OcrConfig {
-                engine: "winrt".to_string(),
+                engine: "paddleocr_vl".to_string(),
                 local_lang: "auto".to_string(),
                 upscale_small: true,
                 local_http_url: "http://127.0.0.1:1224/api/ocr".to_string(),
                 vision_base_url: "https://api.openai.com/v1".to_string(),
                 vision_model: "gpt-4o-mini".to_string(),
+                paddle_vl_enabled: default_paddle_vl_enabled(),
+                paddle_vl_auto_start: default_paddle_vl_auto_start(),
+                paddle_vl_url: default_paddle_vl_url(),
+                paddle_vl_model_dir: default_paddle_vl_model_dir(),
+                paddle_vl_python_path: default_paddle_vl_python_path(),
+                fallback_to_winrt: default_fallback_to_winrt(),
             },
             translate: TranslateConfig {
                 provider: "auto".to_string(),
@@ -305,6 +385,10 @@ impl Default for AppConfig {
                 local_nmt_url: "http://127.0.0.1:8989/translate".to_string(),
                 llm_base_url: "https://api.deepseek.com/v1".to_string(),
                 llm_model: "deepseek-chat".to_string(),
+                hy_mt2_enabled: default_hy_mt2_enabled(),
+                hy_mt2_auto_start: default_hy_mt2_auto_start(),
+                hy_mt2_url: default_hy_mt2_url(),
+                hy_mt2_model_dir: default_hy_mt2_model_dir(),
             },
             capture: CaptureConfig {
                 mask_opacity: 0.35,
@@ -332,4 +416,40 @@ pub struct ProviderHealthInfo {
     pub healthy: bool,
     pub ewma_ms: u64,
     pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalModelStatus {
+    pub name: String,
+    pub enabled: bool,
+    pub state: String, // "ready" | "starting" | "sleeping" | "stopped" | "error" | "disabled"
+    pub endpoint: String,
+    pub model_path: String,
+    pub device: String,
+    pub vram_used_mb: u64,
+    pub load_ms: u64,
+    pub last_error: Option<String>,
+    #[serde(default)]
+    pub pid: Option<u32>,
+    #[serde(default)]
+    pub managed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LocalModelRuntimeStatus {
+    pub ocr: LocalModelStatus,
+    pub translate: LocalModelStatus,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct IdlePurgeReport {
+    pub killed_pids: Vec<u32>,
+    pub closed_overlays: usize,
+    pub cleared_crops: usize,
+    pub pruned_temp_files: usize,
+    pub host_working_set_mb: f64,
+    pub status: LocalModelRuntimeStatus,
 }

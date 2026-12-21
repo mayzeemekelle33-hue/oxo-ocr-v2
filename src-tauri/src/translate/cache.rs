@@ -52,4 +52,17 @@ impl TranslateCache {
         self.l1.lock().clear();
         self.db.clear_cache()
     }
+
+    pub fn trim_l1(&self, max_entries: usize) {
+        let mut l1 = self.l1.lock();
+        if max_entries == 0 {
+            l1.clear();
+            return;
+        }
+        while l1.len() > max_entries {
+            if l1.pop_lru().is_none() {
+                break;
+            }
+        }
+    }
 }

@@ -9,6 +9,7 @@ const emit = defineEmits<{ (e: 'save', cfg: AppConfig): void }>()
 
 const draft = reactive<AppConfig>(clonePlain(store.config))
 const recording = ref<keyof AppConfig['hotkeys'] | null>(null)
+const restartingModels = ref(false)
 
 const secretInputs = reactive({
   baidu_api_key: '',
@@ -34,17 +35,62 @@ function syncDraft() {
 
 async function refreshDiagnostics() {
   try {
-    const [langs, health, secrets, cacheCount] = await Promise.all([
+    const [langs, health, localModels, secrets, cacheCount] = await Promise.all([
       api.listOcrLanguages(),
       api.getProviderHealth(),
+      api.getLocalModelsStatus().catch(() => null),
       api.secretsList(),
       api.getCacheStats(),
     ])
     store.ocrLanguages = langs
     store.providerHealth = health
+    if (localModels) store.localModels = localModels
     store.secretKeys = secrets
     store.cacheCount = cacheCount
   } catch {}
+}
+
+async function restartLocalModels() {
+  restartingModels.value = true
+  try {
+    const status = await api.restartLocalModels()
+    store.localModels = status
+    showToast('本地 GPU 模型服务已重新拉起')
+  } catch (e) {
+    showToast('重启本地模型失败: ' + String(e))
+  } finally {
+    restartingModels.value = false
+  }
+}
+
+async function purgeIdleBackgroundNow() {
+  restartingModels.value = true
+  try {
+    const report = await api.purgeIdleBackground()
+    store.localModels = report.status
+    const parts: string[] = []
+    parts.push(`${report.killedPids.length} 个后台进程`)
+    if (report.closedOverlays > 0) parts.push(`${report.closedOverlays} 个闲置浮窗`)
+    if (report.clearedCrops > 0) parts.push(`${report.clearedCrops} 张缓存图`)
+    if (report.prunedTempFiles > 0) parts.push(`${report.prunedTempFiles} 个孤儿临时图`)
+    showToast(`已出清 ${parts.join('、')}（宿主内存 ${report.hostWorkingSetMb.toFixed(1)} MB）`)
+  } catch (e) {
+    showToast('出清闲置后台失败: ' + String(e))
+  } finally {
+    restartingModels.value = false
+  }
+}
+
+function modelStateText(s?: string, pid?: number | null, managed?: boolean) {
+  if (s === 'ready') {
+    if (pid && !managed) return `孤儿残留 PID ${pid}`
+    return '就绪'
+  }
+  if (s === 'starting') return '加载中'
+  if (s === 'sleeping') return '低耗休眠'
+  if (s === 'error') return '异常'
+  if (s === 'disabled') return '已关闭'
+  return '未运行'
 }
 
 onMounted(() => {
@@ -186,15 +232,91 @@ async function quitApp() {
     </section>
 
     <section>
+      <h3>
+        <OxoIcon name="bolt" :size="15" />
+        <span>本地 RTX GPU AI 运行状态（PaddleOCR-VL-1.8 + Hy-MT2-1.8B）</span>
+      </h3>
+      <div class="local-ai-grid" v-if="store.localModels">
+        <div
+          v-for="m in [store.localModels.ocr, store.localModels.translate]"
+          :key="m.name"
+          class="local-ai-card"
+        >
+          <div class="local-ai-head">
+            <span class="local-ai-title">
+              <span class="ai-dot" :class="m.state"></span>
+              <span>{{ m.name }}</span>
+            </span>
+            <span
+              class="chip"
+              :class="{
+                ok: m.state === 'ready' && m.managed,
+                warn: m.state === 'ready' && !m.managed,
+                bad: m.state === 'error',
+                accent: m.state === 'starting',
+              }"
+            >
+              {{ modelStateText(m.state, m.pid, m.managed) }}
+              <template v-if="m.vramUsedMb > 0"> · {{ m.vramUsedMb }}MB</template>
+            </span>
+          </div>
+          <div class="dim tabular">
+            {{ m.endpoint || '-' }} · {{ m.device }}<template v-if="m.pid"> · PID {{ m.pid }}</template>
+          </div>
+          <div v-if="m.lastError" class="local-ai-err">{{ m.lastError }}</div>
+        </div>
+      </div>
+      <div class="row">
+        <label>启动时不预加载本地 GPU 模型（待机零显存，识别/翻译时按需唤醒）</label>
+        <input type="checkbox" v-model="draft.localAiLazyStart" />
+      </div>
+      <div class="row">
+        <label>空闲自动休眠卸载时间（分钟，设为 0 则常驻不自动休眠）</label>
+        <input type="number" class="inp num" min="0" max="120" v-model.number="draft.localAiIdleUnloadMinutes" />
+      </div>
+      <div class="row">
+        <label>本地模型与闲置后台控制（变更路径后点击“保存全部设置”生效）</label>
+        <div class="inline-pair">
+          <button class="btn btn-sm" @click="refreshDiagnostics">刷新状态</button>
+          <button class="btn btn-sm" :disabled="restartingModels" @click="purgeIdleBackgroundNow">一键出清闲置后台</button>
+          <button class="btn btn-sm" :disabled="restartingModels" @click="restartLocalModels">
+            <OxoIcon name="refresh" :size="13" />
+            <span>{{ restartingModels ? '处理中…' : '唤醒 / 重启服务' }}</span>
+          </button>
+        </div>
+      </div>
+    </section>
+
+    <section>
       <h3>OCR 识别引擎</h3>
       <div class="row">
         <label>默认识别引擎</label>
         <select v-model="draft.ocr.engine" class="sel">
+          <option value="paddleocr_vl">PaddleOCR-VL-1.8（本地 GPU 多模态识别，支持表格与坐标）</option>
           <option value="winrt">Windows.Media.Ocr（内置零体积，40–120ms）</option>
           <option value="local_http">本地 PP-OCR / Umi-OCR HTTP 服务（高精度离线）</option>
           <option value="baidu">百度智能云精准版（含词框坐标）</option>
           <option value="vision_llm">Vision LLM（GPT-4o-mini / Qwen-VL / Ollama）</option>
         </select>
+      </div>
+      <div class="row">
+        <label>启用本地 PaddleOCR-VL-1.8（支持自动启动 & WinRT 无缝回退）</label>
+        <div class="inline-pair">
+          <label class="m-switch"><input type="checkbox" v-model="draft.ocr.paddleVlEnabled" /> 启用</label>
+          <label class="m-switch"><input type="checkbox" v-model="draft.ocr.paddleVlAutoStart" /> 自启</label>
+          <label class="m-switch"><input type="checkbox" v-model="draft.ocr.fallbackToWinrt" /> 异常回退 WinRT</label>
+        </div>
+      </div>
+      <div class="row">
+        <label>PaddleOCR-VL 模型目录 / 服务地址</label>
+        <div class="inline-pair">
+          <input class="inp" v-model="draft.ocr.paddleVlModelDir" placeholder="C:\Users\NO boy\Downloads\models\PaddlePaddle--PaddleOCR-VL-1.8" />
+          <input class="inp short" v-model="draft.ocr.paddleVlUrl" placeholder="http://127.0.0.1:18181" />
+        </div>
+      </div>
+      <div class="row">
+        <label>Python CUDA 解释器路径（留空自动探测 runtime\ocr-venv）</label>
+        <input class="inp" v-model="draft.ocr.paddleVlPythonPath" placeholder="自动探测 runtime\ocr-venv\Scripts\python.exe" />
       </div>
       <div class="row">
         <label>本地 WinRT 语种</label>
@@ -231,8 +353,9 @@ async function quitApp() {
       <div class="row">
         <label>翻译通道</label>
         <select v-model="draft.translate.provider" class="sel">
-          <option value="auto">智能竞速路由（本地 NMT / 有道国内直连 / Edge / Google / MyMemory）</option>
-          <option value="youdao">有道国内直连（无需代理/无需 Key，推荐）</option>
+          <option value="auto">智能竞速路由（Hy-MT2 本地 GPU 优先 / 有道国内直连 / Edge / Google）</option>
+          <option value="hy_mt2">强制本地 Hy-MT2-1.8B（RTX GPU 离线翻译 ~100ms）</option>
+          <option value="youdao">有道国内直连（无需代理/无需 Key）</option>
           <option value="local_nmt">强制本地离线 NMT（MTranServer ~20–60ms）</option>
           <option value="edge">Microsoft Edge 批量</option>
           <option value="google">Google gtx（需代理可达）</option>
@@ -241,7 +364,21 @@ async function quitApp() {
         </select>
       </div>
       <div class="row">
-        <label>启用 Tier-0 本地离线 NMT 优先（MTranServer）</label>
+        <label>启用 Tier-0a 本地 GPU 翻译 Hy-MT2-1.8B-GGUF</label>
+        <div class="inline-pair">
+          <label class="m-switch"><input type="checkbox" v-model="draft.translate.hyMt2Enabled" /> 启用</label>
+          <label class="m-switch"><input type="checkbox" v-model="draft.translate.hyMt2AutoStart" /> 自启</label>
+        </div>
+      </div>
+      <div class="row">
+        <label>Hy-MT2 模型目录 / llama-server 地址</label>
+        <div class="inline-pair">
+          <input class="inp" v-model="draft.translate.hyMt2ModelDir" placeholder="C:\Users\NO boy\Downloads\models\Tencent-Hunyuan--Hy-MT2-1.8B-GGUF" />
+          <input class="inp short" v-model="draft.translate.hyMt2Url" placeholder="http://127.0.0.1:18182" />
+        </div>
+      </div>
+      <div class="row">
+        <label>启用 Tier-0b 本地 HTTP NMT 优先（MTranServer）</label>
         <input type="checkbox" v-model="draft.translate.localNmtEnabled" />
       </div>
       <div class="row">
@@ -353,7 +490,7 @@ async function quitApp() {
         <span>常规与历史（默认保留 50 条及原始截图）</span>
       </h3>
       <div class="row">
-        <label>开机自动启动</label>
+        <label>开机自动启动（静默最小化至系统托盘，不弹窗）</label>
         <input type="checkbox" v-model="draft.autostart" />
       </div>
       <div class="row">

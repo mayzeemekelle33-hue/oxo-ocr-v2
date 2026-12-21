@@ -134,8 +134,11 @@ export function fitOverlayBlocks(
   return result
 }
 
-export function detectLangQuick(text: string): 'zh-CN' | 'en' {
+export function detectLangQuick(text: string): 'zh-CN' | 'en' | 'ja' | 'ko' {
+  if (/[\u3040-\u30ff]/.test(text)) return 'ja'
+  const hangul = (text.match(/[\uac00-\ud7af\u1100-\u11ff]/g) || []).length
   const cjk = (text.match(/[\u4e00-\u9fff\u3400-\u4dbf]/g) || []).length
+  if (hangul > 0 && hangul >= cjk) return 'ko'
   const latin = (text.match(/[A-Za-z]/g) || []).length
   return cjk * 2 > latin ? 'zh-CN' : 'en'
 }

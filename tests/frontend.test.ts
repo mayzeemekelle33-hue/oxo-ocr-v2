@@ -54,9 +54,21 @@ describe('In-Region Overlay Typography Auto-Fitter', () => {
     expect(f0.cssY + f0.expandedH).toBeLessThanOrEqual(f1.cssY)
   })
 
-  it('detects Chinese vs English accurately', () => {
+  it('detects Chinese, Japanese, Korean, and English accurately', () => {
     expect(detectLangQuick('中英双语翻译测试')).toBe('zh-CN')
     expect(detectLangQuick('Fast in-region OCR overlay')).toBe('en')
+    expect(detectLangQuick('こんにちは世界')).toBe('ja')
+    expect(detectLangQuick('안녕하세요 테스트')).toBe('ko')
+  })
+
+  it('defaults local GPU config cleanly at v7 with lazy idle optimization', () => {
+    expect(DEFAULT_CONFIG.version).toBe(7)
+    expect(DEFAULT_CONFIG.localAiLazyStart).toBe(true)
+    expect(DEFAULT_CONFIG.localAiIdleUnloadMinutes).toBe(3)
+    expect(DEFAULT_CONFIG.ocr.engine).toBe('paddleocr_vl')
+    expect(DEFAULT_CONFIG.ocr.paddleVlEnabled).toBe(true)
+    expect(DEFAULT_CONFIG.ocr.fallbackToWinrt).toBe(true)
+    expect(DEFAULT_CONFIG.translate.hyMt2Enabled).toBe(true)
   })
 })
 

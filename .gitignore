@@ -8,6 +8,11 @@ src-tauri/target/
 src-tauri/WixTools/
 src-tauri/gen/schemas/
 
+# Isolated local AI Python venv & cache
+runtime/ocr-venv/
+runtime/__pycache__/
+runtime/*.log
+
 # Local release staging (upload these to GitHub Releases instead of committing binaries)
 release/
 

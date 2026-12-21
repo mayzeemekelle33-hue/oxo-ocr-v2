@@ -90,7 +90,7 @@ export interface OverlayInitPayload {
   scaleFactor: number
   headerPhysH: number
   mode: 'in_place' | 'pin'
-  direction: 'auto' | 'zh' | 'en'
+  direction: 'auto' | 'zh' | 'en' | 'ja' | 'ko'
   ocr: OcrResult | null
   blocks: OverlayBlock[]
   provider: string
@@ -170,12 +170,42 @@ export interface ProviderHealthInfo {
   lastError: string | null
 }
 
+export interface LocalModelStatus {
+  name: string
+  enabled: boolean
+  state: 'ready' | 'starting' | 'sleeping' | 'stopped' | 'error' | 'disabled' | string
+  endpoint: string
+  modelPath: string
+  device: string
+  vramUsedMb: number
+  loadMs: number
+  lastError: string | null
+  pid?: number | null
+  managed?: boolean
+}
+
+export interface LocalModelRuntimeStatus {
+  ocr: LocalModelStatus
+  translate: LocalModelStatus
+}
+
+export interface IdlePurgeReport {
+  killedPids: number[]
+  closedOverlays: number
+  clearedCrops: number
+  prunedTempFiles: number
+  hostWorkingSetMb: number
+  status: LocalModelRuntimeStatus
+}
+
 export type UiTheme = 'dark' | 'light'
 
 export interface AppConfig {
   version: number
   autostart: boolean
   uiTheme: UiTheme
+  localAiLazyStart: boolean
+  localAiIdleUnloadMinutes: number
   hotkeys: {
     inPlaceTranslate: string
     capture: string
@@ -185,21 +215,31 @@ export interface AppConfig {
     unlockClickThrough: string
   }
   ocr: {
-    engine: 'winrt' | 'local_http' | 'baidu' | 'vision_llm'
+    engine: 'paddleocr_vl' | 'winrt' | 'local_http' | 'baidu' | 'vision_llm'
     localLang: string
     upscaleSmall: boolean
     localHttpUrl: string
     visionBaseUrl: string
     visionModel: string
+    paddleVlEnabled: boolean
+    paddleVlAutoStart: boolean
+    paddleVlUrl: string
+    paddleVlModelDir: string
+    paddleVlPythonPath: string
+    fallbackToWinrt: boolean
   }
   translate: {
-    provider: 'auto' | 'local_nmt' | 'youdao' | 'edge' | 'google' | 'mymemory' | 'llm'
-    direction: 'auto' | 'zh' | 'en'
+    provider: 'auto' | 'hy_mt2' | 'local_nmt' | 'youdao' | 'edge' | 'google' | 'mymemory' | 'llm'
+    direction: 'auto' | 'zh' | 'en' | 'ja' | 'ko'
     autoTranslate: boolean
     localNmtEnabled: boolean
     localNmtUrl: string
     llmBaseUrl: string
     llmModel: string
+    hyMt2Enabled: boolean
+    hyMt2AutoStart: boolean
+    hyMt2Url: string
+    hyMt2ModelDir: string
   }
   capture: {
     maskOpacity: number

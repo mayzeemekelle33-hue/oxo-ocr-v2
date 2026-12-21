@@ -1,12 +1,14 @@
 use crate::capture::{self, region_dhash, CropItem};
 use crate::hotkeys::{self, HotkeyConflict};
 use crate::models::{
-    AppConfig, CaptureSessionMeta, DocBlock, HistoryRecord, OcrLangPack, OcrResult,
-    OverlayInitPayload, ProviderHealthInfo, Rect, TableModel, TranslateResult,
+    AppConfig, CaptureSessionMeta, DocBlock, HistoryRecord, IdlePurgeReport,
+    LocalModelRuntimeStatus, OcrLangPack, OcrResult, OverlayInitPayload, ProviderHealthInfo, Rect,
+    TableModel, TranslateResult,
 };
 use crate::ocr;
 use crate::overlay::{self, block_merger};
 use crate::storage::{self, config as cfg_store, secrets};
+use crate::memory;
 use crate::structure::{layout, table};
 use crate::translate::resolve_direction;
 use crate::AppState;
@@ -43,15 +45,29 @@ pub fn show_main_window(app: &AppHandle) {
     }
 }
 
+pub fn hide_main_window_to_tray(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+        let _ = app.emit("app:hidden-to-tray", true);
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            tokio::time::sleep(Duration::from_millis(250)).await;
+            if let Some(w) = app_clone.get_webview_window("main") {
+                if !w.is_visible().unwrap_or(false) {
+                    memory::trim_idle_memory(&app_clone, 1);
+                }
+            }
+        });
+    }
+}
+
 pub fn toggle_main_window(app: &AppHandle) {
     if let Some(win) = app.get_webview_window("main") {
         let is_fg = is_window_foreground_and_restored(&win);
         if is_fg {
-            let _ = win.hide();
+            hide_main_window_to_tray(app);
         } else {
-            let _ = win.show();
-            let _ = win.unminimize();
-            let _ = win.set_focus();
+            show_main_window(app);
         }
     }
 }
@@ -80,9 +96,9 @@ fn is_window_foreground_and_restored(win: &tauri::WebviewWindow) -> bool {
 pub fn handle_global_escape(app: &AppHandle) {
     let state = app.state::<AppState>();
     if state.selector_active.swap(false, Ordering::SeqCst) {
-        state.capture.clear_latest_meta();
+        state.capture.clear_sessions();
         if let Some(win) = app.get_webview_window("selector") {
-            let _ = win.hide();
+            memory::hide_selector_and_release(&win, true);
         }
         hotkeys::sync_escape_shortcut(app);
         return;
@@ -103,12 +119,24 @@ pub async fn trigger_capture_internal(app: &AppHandle, raw_mode: &str) -> Result
     trigger_capture_for_monitor(app, raw_mode, None).await
 }
 
+struct CaptureFlightGuard<'a>(&'a std::sync::atomic::AtomicBool);
+
+impl Drop for CaptureFlightGuard<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::SeqCst);
+    }
+}
+
 pub async fn trigger_capture_for_monitor(
     app: &AppHandle,
     raw_mode: &str,
     monitor_index: Option<usize>,
 ) -> Result<CaptureSessionMeta, String> {
     let state = app.state::<AppState>();
+    if state.capture_in_flight.swap(true, Ordering::SeqCst) {
+        return Err("截图会话正在初始化，请稍候".into());
+    }
+    let _flight_guard = CaptureFlightGuard(&state.capture_in_flight);
     // Self-healing: if selector was already visible (e.g. re-pressed hotkey or switching monitor),
     // hide it briefly so we capture the clean desktop underneath instead of deadlocking!
     if let Some(sel_win) = app.get_webview_window("selector") {
@@ -117,6 +145,9 @@ pub async fn trigger_capture_for_monitor(
             tokio::time::sleep(Duration::from_millis(35)).await;
         }
     }
+    state
+        .local_models
+        .wake_in_background(app, state.config.read().clone());
     state.selector_active.store(true, Ordering::SeqCst);
 
     let trigger_mode = if raw_mode == "default" {
@@ -222,9 +253,9 @@ pub fn get_active_capture_session(state: State<'_, AppState>) -> Option<CaptureS
 #[tauri::command]
 pub fn cancel_selection(app: AppHandle, state: State<'_, AppState>) {
     state.selector_active.store(false, Ordering::SeqCst);
-    state.capture.clear_latest_meta();
+    state.capture.clear_sessions();
     if let Some(win) = app.get_webview_window("selector") {
-        let _ = win.hide();
+        memory::hide_selector_and_release(&win, false);
     }
     hotkeys::sync_escape_shortcut(&app);
 }
@@ -239,13 +270,13 @@ pub async fn confirm_selection(
 ) -> Result<String, String> {
     // Immediately hide selector window for instant visual feedback
     state.selector_active.store(false, Ordering::SeqCst);
-    state.capture.clear_latest_meta();
     if let Some(win) = app.get_webview_window("selector") {
-        let _ = win.hide();
+        memory::hide_selector_and_release(&win, false);
     }
 
-    // Crop directly from RAM (< 5 ms!)
+    // Crop directly from RAM (< 5 ms!) then drop full-monitor session buffers immediately
     let crop = state.capture.crop_from_session(&session_id, phys_rect)?;
+    state.capture.clear_sessions();
     let crop_id = crop.id.clone();
 
     // Put the cut screenshot directly onto the Windows clipboard (CF_DIB) so the user can Ctrl+V paste it anywhere!
@@ -284,7 +315,14 @@ pub async fn confirm_selection(
                 error: None,
             };
             state.overlays.upsert_payload(&overlay_id, init_payload);
-            overlay::spawn_overlay_window(&app, &overlay_id, crop.phys_rect, crop.scale_factor)?;
+            if let Err(err) =
+                overlay::spawn_overlay_window(&app, &overlay_id, crop.phys_rect, crop.scale_factor)
+            {
+                state.overlays.remove(&overlay_id);
+                storage::log_line(&format!("spawn_overlay_window failed ({overlay_id}): {err}"));
+                let _ = app.emit("app:toast", format!("创建翻译浮窗失败: {err}"));
+                return Err(err);
+            }
 
             // Run OCR -> Spatial Block Merge -> Color Sample -> Single-RTT Batch Translation asynchronously
             let app_clone = app.clone();
@@ -318,7 +356,14 @@ pub async fn confirm_selection(
             };
             state.overlays.upsert_payload(&overlay_id, init_payload);
             state.overlays.set_pinned(&overlay_id, true);
-            overlay::spawn_overlay_window(&app, &overlay_id, crop.phys_rect, crop.scale_factor)?;
+            if let Err(err) =
+                overlay::spawn_overlay_window(&app, &overlay_id, crop.phys_rect, crop.scale_factor)
+            {
+                state.overlays.remove(&overlay_id);
+                storage::log_line(&format!("spawn_overlay_window (pin) failed ({overlay_id}): {err}"));
+                let _ = app.emit("app:toast", format!("创建贴图浮窗失败: {err}"));
+                return Err(err);
+            }
             Ok(overlay_id)
         }
         mode => {
@@ -349,6 +394,42 @@ pub async fn confirm_selection(
     }
 }
 
+async fn prepare_local_models_for_pipeline(
+    app: &AppHandle,
+    need_ocr: bool,
+    need_translate: bool,
+) {
+    let state = app.state::<AppState>();
+    let cfg = state.config.read().clone();
+    state.local_models.touch_activity();
+    if need_ocr
+        && cfg.ocr.engine == "paddleocr_vl"
+        && cfg.ocr.paddle_vl_enabled
+        && cfg.ocr.paddle_vl_auto_start
+    {
+        state
+            .local_models
+            .ensure_paddle_and_wait(&cfg, Duration::from_millis(4500))
+            .await;
+        if need_translate && cfg.translate.hy_mt2_enabled && cfg.translate.hy_mt2_auto_start {
+            let lm = state.local_models.clone();
+            let cfg_clone = cfg.clone();
+            tauri::async_runtime::spawn(async move {
+                lm.ensure_started(&cfg_clone).await;
+            });
+        }
+    } else if need_translate
+        && cfg.translate.hy_mt2_enabled
+        && cfg.translate.hy_mt2_auto_start
+        && (cfg.translate.provider == "auto" || cfg.translate.provider == "hy_mt2")
+    {
+        state
+            .local_models
+            .ensure_hy_mt2_and_wait(&cfg, Duration::from_millis(2500))
+            .await;
+    }
+}
+
 async fn run_overlay_pipeline(
     app: &AppHandle,
     overlay_id: &str,
@@ -356,14 +437,24 @@ async fn run_overlay_pipeline(
     direction: &str,
     override_provider: Option<&str>,
 ) {
+    prepare_local_models_for_pipeline(app, true, true).await;
     let state = app.state::<AppState>();
     let cfg = state.config.read().clone();
     let label = format!("overlay-{overlay_id}");
     let header_phys_h = overlay::compute_header_phys_h(crop.scale_factor);
 
-    // 1. OCR in memory
-    let ocr_res = match ocr::recognize(&state.translator.client, &crop.image, &cfg.ocr, None, None).await {
-        Ok(r) => r,
+    // 1. OCR in memory (spotting gives exact line bounding boxes)
+    let ocr_res = match ocr::recognize_with_task(
+        &state.translator.client,
+        &crop.image,
+        &cfg.ocr,
+        "spotting",
+        None,
+        None,
+    )
+    .await
+    {
+        Ok(outcome) => outcome.result,
         Err(e) => {
             let err_payload = OverlayInitPayload {
                 overlay_id: overlay_id.to_string(),
@@ -532,22 +623,37 @@ async fn dispatch_main_ocr(
 ) {
     let state = app.state::<AppState>();
     let cfg = state.config.read().clone();
+    let effective_engine = override_engine.unwrap_or(cfg.ocr.engine.as_str());
+    prepare_local_models_for_pipeline(
+        app,
+        effective_engine == "paddleocr_vl",
+        cfg.translate.auto_translate,
+    )
+    .await;
 
-    match ocr::recognize(
+    let task = if mode == "table" { "table" } else { "spotting" };
+    match ocr::recognize_with_task(
         &state.translator.client,
         &crop.image,
         &cfg.ocr,
+        task,
         override_engine,
         override_lang,
     )
     .await
     {
-        Ok(ocr_res) => {
-            let looks_tbl = table::looks_like_table(&ocr_res.lines, Some(&crop.image));
-            let tbl = if mode == "table" || looks_tbl {
-                table::build_table(&ocr_res.lines, Some(&crop.image))
+        Ok(outcome) => {
+            let ocr_res = outcome.result;
+            let (looks_tbl, tbl) = if let Some(native_tbl) = outcome.table {
+                (true, Some(native_tbl))
             } else {
-                None
+                let looks = table::looks_like_table(&ocr_res.lines, Some(&crop.image));
+                let built = if mode == "table" || looks {
+                    table::build_table(&ocr_res.lines, Some(&crop.image))
+                } else {
+                    None
+                };
+                (looks, built)
             };
             let doc_blocks = layout::build_doc_blocks(&ocr_res.lines, Some(&crop.image));
 
@@ -805,12 +911,14 @@ pub async fn ocr_image_file(app: AppHandle, path: String) -> Result<(), String> 
 
 #[tauri::command]
 pub async fn translate_text(
+    app: AppHandle,
     state: State<'_, AppState>,
     text: String,
     direction: String,
     provider: Option<String>,
     history_id: Option<i64>,
 ) -> Result<TranslateResult, String> {
+    prepare_local_models_for_pipeline(&app, false, true).await;
     let cfg = state.config.read().translate.clone();
     let res = state
         .translator
@@ -871,8 +979,76 @@ pub fn save_config(
         let _ = app.autolaunch().disable();
     }
     let conflicts = hotkeys::apply_hotkeys(&app, &new_config.hotkeys);
-    *state.config.write() = new_config;
+    let needs_model_restart = {
+        let prev = state.config.read();
+        prev.ocr.paddle_vl_enabled != new_config.ocr.paddle_vl_enabled
+            || prev.ocr.paddle_vl_auto_start != new_config.ocr.paddle_vl_auto_start
+            || prev.ocr.paddle_vl_url != new_config.ocr.paddle_vl_url
+            || prev.ocr.paddle_vl_model_dir != new_config.ocr.paddle_vl_model_dir
+            || prev.ocr.paddle_vl_python_path != new_config.ocr.paddle_vl_python_path
+            || prev.translate.hy_mt2_enabled != new_config.translate.hy_mt2_enabled
+            || prev.translate.hy_mt2_auto_start != new_config.translate.hy_mt2_auto_start
+            || prev.translate.hy_mt2_url != new_config.translate.hy_mt2_url
+            || prev.translate.hy_mt2_model_dir != new_config.translate.hy_mt2_model_dir
+    };
+    *state.config.write() = new_config.clone();
+
+    if needs_model_restart {
+        let mgr = state.local_models.clone();
+        let app_clone = app.clone();
+        tauri::async_runtime::spawn(async move {
+            let status = mgr.restart_all(&new_config).await;
+            let _ = app_clone.emit("local-models:status", &status);
+        });
+    }
     Ok(conflicts)
+}
+
+#[tauri::command]
+pub async fn get_local_models_status(
+    state: State<'_, AppState>,
+) -> Result<LocalModelRuntimeStatus, String> {
+    let cfg = state.config.read().clone();
+    Ok(state.local_models.probe_status(&cfg).await)
+}
+
+#[tauri::command]
+pub async fn restart_local_models(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<LocalModelRuntimeStatus, String> {
+    let cfg = state.config.read().clone();
+    let status = state.local_models.restart_all(&cfg).await;
+    let _ = app.emit("local-models:status", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub async fn sleep_local_models(app: AppHandle) -> Result<LocalModelRuntimeStatus, String> {
+    let report = memory::purge_idle_background(&app, false).await;
+    Ok(report.status)
+}
+
+#[tauri::command]
+pub async fn purge_idle_background(app: AppHandle) -> Result<IdlePurgeReport, String> {
+    Ok(memory::purge_idle_background(&app, true).await)
+}
+
+#[tauri::command]
+pub async fn wake_local_models(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<LocalModelRuntimeStatus, String> {
+    let cfg = state.config.read().clone();
+    state.local_models.wake_in_background(&app, cfg.clone());
+    let status = state.local_models.probe_status(&cfg).await;
+    let _ = app.emit("local-models:status", &status);
+    Ok(status)
+}
+
+#[tauri::command]
+pub fn hide_main_window(app: AppHandle) {
+    hide_main_window_to_tray(&app);
 }
 
 #[tauri::command]
@@ -1015,6 +1191,8 @@ pub fn frontend_ready(window_name: String) {
 }
 
 #[tauri::command]
-pub fn exit_app(app: AppHandle) {
+pub fn exit_app(app: AppHandle, state: State<'_, AppState>) {
+    let cfg = state.config.read().clone();
+    state.local_models.stop_all_with_sweep(&cfg);
     app.exit(0);
 }

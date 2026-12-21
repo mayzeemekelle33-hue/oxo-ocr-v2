@@ -1,10 +1,16 @@
 pub mod cloud;
 pub mod local_http;
+pub mod paddleocr_vl;
 pub mod winrt;
 
-use crate::models::{OcrConfig, OcrLangPack, OcrResult};
+use crate::models::{OcrConfig, OcrLangPack, OcrResult, TableModel};
 use image::RgbaImage;
 use reqwest::Client;
+
+pub struct OcrOutcome {
+    pub result: OcrResult,
+    pub table: Option<TableModel>,
+}
 
 pub async fn recognize(
     client: &Client,
@@ -13,24 +19,107 @@ pub async fn recognize(
     override_engine: Option<&str>,
     override_lang: Option<&str>,
 ) -> Result<OcrResult, String> {
-    let engine = override_engine.unwrap_or(cfg.engine.as_str());
-    let lang = override_lang.unwrap_or(cfg.local_lang.as_str());
+    let outcome = recognize_with_task(
+        client,
+        img,
+        cfg,
+        "spotting",
+        override_engine,
+        override_lang,
+    )
+    .await?;
+    Ok(outcome.result)
+}
 
-    match engine {
-        "local_http" => local_http::recognize_local_http(client, img, &cfg.local_http_url).await,
-        "baidu" => cloud::recognize_baidu(client, img).await,
+pub async fn recognize_with_task(
+    client: &Client,
+    img: &RgbaImage,
+    cfg: &OcrConfig,
+    task: &str,
+    override_engine: Option<&str>,
+    override_lang: Option<&str>,
+) -> Result<OcrOutcome, String> {
+    let engine = override_engine.unwrap_or(cfg.engine.as_str()).to_string();
+    let lang = override_lang.unwrap_or(cfg.local_lang.as_str()).to_string();
+    let task_owned = task.to_string();
+
+    match engine.as_str() {
+        "paddleocr_vl" => {
+            if cfg.paddle_vl_enabled {
+                match paddleocr_vl::recognize_paddle_vl(
+                    client,
+                    img,
+                    &cfg.paddle_vl_url,
+                    &task_owned,
+                )
+                .await
+                {
+                    Ok(outcome) => {
+                        return Ok(OcrOutcome {
+                            result: outcome.result,
+                            table: outcome.table,
+                        });
+                    }
+                    Err(err) => {
+                        crate::storage::log_line(&format!(
+                            "PaddleOCR-VL ({task_owned}) error, fallback_to_winrt={}: {err}",
+                            cfg.fallback_to_winrt
+                        ));
+                        if !cfg.fallback_to_winrt {
+                            return Err(err);
+                        }
+                    }
+                }
+            } else if !cfg.fallback_to_winrt {
+                return Err("PaddleOCR-VL 本地模型未启用".into());
+            }
+
+            let mut res = run_winrt_ocr(img, &lang, cfg.upscale_small).await?;
+            res.engine = "winrt (fallback)".to_string();
+            Ok(OcrOutcome {
+                result: res,
+                table: None,
+            })
+        }
+        "local_http" => {
+            let res = local_http::recognize_local_http(client, img, &cfg.local_http_url).await?;
+            Ok(OcrOutcome {
+                result: res,
+                table: None,
+            })
+        }
+        "baidu" => {
+            let res = cloud::recognize_baidu(client, img).await?;
+            Ok(OcrOutcome {
+                result: res,
+                table: None,
+            })
+        }
         "vision_llm" => {
-            cloud::recognize_vision_llm(client, img, &cfg.vision_base_url, &cfg.vision_model).await
+            let res =
+                cloud::recognize_vision_llm(client, img, &cfg.vision_base_url, &cfg.vision_model)
+                    .await?;
+            Ok(OcrOutcome {
+                result: res,
+                table: None,
+            })
         }
         _ => {
-            let img_clone = img.clone();
-            let lang_owned = lang.to_string();
-            let upscale = cfg.upscale_small;
-            tokio::task::spawn_blocking(move || winrt::recognize_winrt(&img_clone, &lang_owned, upscale))
-                .await
-                .map_err(|e| format!("ocr task join error: {e}"))?
+            let res = run_winrt_ocr(img, &lang, cfg.upscale_small).await?;
+            Ok(OcrOutcome {
+                result: res,
+                table: None,
+            })
         }
     }
+}
+
+async fn run_winrt_ocr(img: &RgbaImage, lang: &str, upscale: bool) -> Result<OcrResult, String> {
+    let img_clone = img.clone();
+    let lang_owned = lang.to_string();
+    tokio::task::spawn_blocking(move || winrt::recognize_winrt(&img_clone, &lang_owned, upscale))
+        .await
+        .map_err(|e| format!("ocr task join error: {e}"))?
 }
 
 pub fn list_local_languages() -> Vec<OcrLangPack> {
